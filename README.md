@@ -22,7 +22,7 @@ standards measured in the same run. See `docs/MULTISPECTRAL.md`.
 
 ## Who uses this
 
-This is focused for lab technicians/students/PostDocs/etc. That's why:
+This is designed for lab technicians/students/PostDocs/etc. That's why:
 
 - Ships as a **single `.exe`** on Windows. Double-click. No Python, no install, no
   console window, no config files to edit.
@@ -35,9 +35,11 @@ This is focused for lab technicians/students/PostDocs/etc. That's why:
 - Problems are reported in plain language next to the affected well, never as an error
   code or a traceback.
 
-## epoch-take3 MUST be used with a TAKE3 plate, with its provided pathlenght table sheet (should have come with the TAKE3 plate). If not available, it can be used with standard 0.5 correction.
+**`epoch-take3` MUST be used with a TAKE3 plate**, with its provided pathlength table
+sheet (which should have come with the TAKE3 plate). If not available, it can be used
+with the standard 0.5 mm correction.
 
-**epoch-multispectral is the opposite: never put a Take3 plate in it.** Those
+**`epoch-multispectral` is the opposite: never put a Take3 plate in it.** Those
 assays use acidic reagents that would damage the plate irreversibly. Use a
 plain transparent 96-well plate -- see `docs/MULTISPECTRAL.md`.
 
@@ -153,9 +155,10 @@ Reading a plate also needs the **FTDI VCP driver** on Windows. Linux needs nothi
 3. **The source**: on GitHub use *Code -> Download ZIP*, and unpack it somewhere
    stable such as `C:\EpochTake3\` — not Downloads, where it will be tidied away.
 4. **Build**: double-click `build_windows.bat`. It checks Python and tkinter,
-   installs `pyserial` and `pyinstaller`, and
+   installs `pyserial` and `pyinstaller`, and builds the executables.
 
-## After installation, the binaries are left as `dist\EpochTake3.exe` and `dist\EpochMultispectral.exe`.
+After installation, the binaries are left as `dist\EpochTake3.exe` and
+`dist\EpochMultispectral.exe`.
 
 The exe is self-contained: the technician needs no Python and no console. Put it
 somewhere stable and make a Desktop shortcut. `docs/WINDOWS.md` has the checks to
