@@ -62,6 +62,54 @@ def _text(path: Path) -> str:
         )
 
 
+BENT_STANDARDS = [
+    curve.Standard("A2", 0, 0.000),
+    curve.Standard("B2", 10, 0.200),
+    curve.Standard("C2", 20, 0.380),
+    curve.Standard("D2", 30, 0.540),
+    curve.Standard("E2", 40, 0.680),
+    curve.Standard("F2", 50, 0.800),
+]
+
+
+class TestACurvedFitIsRecordedAsOne:
+    """A quadratic fit has to say so, or the sheet misstates its own numbers.
+
+    The curve sheet prints the formula the concentrations came from. While a
+    straight line was the only model that line was always true; with two
+    models it has to follow the fit, otherwise someone recomputing a
+    concentration six months later gets a different answer and no clue why.
+    """
+
+    def _written(self, name: str):
+        fit = curve.fit_standards(BENT_STANDARDS)
+        results = [curve.read_against("A3", {530: 0.500, 650: 0.010}, fit)]
+        path = _out_dir() / name
+        if path.exists():
+            path.unlink()
+        export_curve(path, results, fit, [530, 650],
+                     metadata={"Lector": "SIMULADO"})
+        return path, fit
+
+    def test_the_formula_printed_is_the_one_that_was_fitted(self):
+        path, fit = self._written("curve-quadratic.xlsx")
+        assert fit.model == "quadratic", "fixture is no longer a curve"
+        text = _text(path)
+        assert xlsx.TEXT["fit_formula_quadratic"] in text
+        assert xlsx.TEXT["fit_formula"] not in text
+
+    def test_the_quadratic_coefficient_is_written_down(self):
+        """Without it the curve cannot be reconstructed from the file."""
+        path, _fit = self._written("curve-quadratic-coeff.xlsx")
+        assert xlsx.TEXT["curvature"] in _text(path)
+
+    def test_a_straight_fit_still_prints_the_straight_formula(self):
+        path, _fit, _results = _written("curve-linear-formula.xlsx")
+        text = _text(path)
+        assert xlsx.TEXT["fit_formula"] in text
+        assert xlsx.TEXT["curvature"] not in text
+
+
 class TestCurveWorkbook:
 
     def test_every_part_is_valid_xml(self):

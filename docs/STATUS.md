@@ -512,3 +512,82 @@ dirty-blank sentence now outranks the red-well sentence so the words on screen
 are right, but the paint still points at innocent spots. The same share would
 fix it. Left alone deliberately: it changes which wells go red in every
 blanking, and it blocks nothing, so it is a separate decision.
+
+
+## A curve as well as a line, 22 December 2026
+
+Prompted by a comment on the repository suggesting MTPHandler
+(github.com/FAIRChemistry/MTPHandler), an open library for plate-reader data.
+Connecting to it directly was declined -- it needs numpy, pandas, plotly and
+pyenzyme, and epoch-open imports nothing outside the standard library except
+pyserial, which is what lets it ship as one executable that can be copied to a
+lab machine. Its output format, EnzymeML, is also for time-course kinetics,
+and the multispectral program reads endpoints.
+
+What the comparison was worth was the gap it exposed. MTPHandler delegates
+calibration to a library offering several models; `curve.py` had exactly one,
+a straight line.
+
+### What a line was getting wrong
+
+`test_a_saturating_curve_passes_every_automatic_check` had pinned this since
+the module was written, and said so plainly: a colorimetric assay running out
+of reagent at the top bends, a line through it still fits at r-squared 0.99,
+clears the 0.98 gate and raises no note at all. The test's own docstring
+concluded that "the honest fix is experimental, not arithmetic".
+
+It was arithmetic. On the series that test uses:
+
+| standard | line says | curve says |
+|---|---|---|
+| 0 | -2,08 | 0,00 |
+| 20 | 21,67 | 20,00 |
+| 50 | 47,92 | 50,00 |
+
+The line under-reported the top standard by 2,08 units, about 4%, and
+over-reported the middle by 1,67. The quadratic recovers every point.
+
+### How the model is chosen
+
+A quadratic is fitted alongside the line and used only if it clears three
+hurdles:
+
+1. **At least five standards.** Three would fit a parabola exactly and prove
+   nothing; the guard below sets one point aside, so four becomes three again.
+2. **Better adjusted r-squared.** Plain r-squared can only rise when a
+   coefficient is added, so it would bend every line it was given. The
+   adjusted figure charges for the coefficient.
+3. **It climbs across the whole range.** A curve that turns over inside its
+   own standards cannot be inverted -- two concentrations give one absorbance
+   -- so it is refused and the line stands.
+
+Then the guard that matters most. A quadratic has enough freedom to bend
+through a single mis-pipetted standard and report nothing wrong, which would
+turn a caught error into a silent one. So the worst standard is set aside and
+the rest are asked again: a genuine bend survives, because every point is in
+on it; one bad standard does not, because what is left is a line. Without this
+the five standards of `test_one_badly_placed_standard_is_named` lose their
+outlier note entirely.
+
+When a curve is used the screen says so, in the existing notes area, and the
+workbook prints the quadratic formula and the extra coefficient in place of
+the straight-line one -- otherwise the sheet would misstate how its own
+concentrations were obtained.
+
+### Known small imprecision
+
+The screen's `Slope:` field shows the linear coefficient, which on a curved
+fit is the slope at zero concentration rather than a slope for the whole
+range. The note beside it says a curve was fitted and the workbook carries the
+full formula, so nothing is wrong, but the single number is less meaningful
+than it looks. Left as is: a second field would widen the card, and the
+Spanish layout has no room to spare.
+
+### Still not done
+
+There is no plot anywhere in the package -- the only `Canvas` is
+`RoundedButton`, and the workbook has no chart. The curve exists as slope,
+intercept and r-squared. For judging a standard series a picture beats a
+number, and this is the other half of what the MTPHandler comment was pointing
+at. It needs no library: a small tkinter scatter of the standards against the
+fitted curve would do it.

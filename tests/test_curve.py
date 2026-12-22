@@ -177,40 +177,91 @@ class TestWhenTheCurveIsMerelySuspect:
         assert "thin" in [n.code for n in fit.notes]
         assert fit.usable
 
-    def test_a_saturating_curve_passes_every_automatic_check(self):
-        """The known blind spot, pinned so it is not mistaken for safety.
+    def test_a_saturating_curve_is_fitted_as_a_curve(self):
+        """The blind spot this module used to document, now closed.
 
-        This is a curve whose absorbance steps shrink as concentration rises --
-        a colorimetric assay running out of reagent at the top, which is the
-        most likely real failure here. It fits a straight line with
-        r-squared 0.99, clears the 0.98 gate, and produces no notes at all.
-        Every automatic check passes, and the top of the range is still wrong:
-        read against this line, a high sample is under-reported.
+        A colorimetric assay running out of reagent at the top bends: the
+        absorbance steps shrink as concentration rises. Until 22 December
+        2026 the only model here was a straight line, and a line through this
+        series fits at r-squared 0.99, clears the 0.98 gate and produces no
+        notes at all -- while under-reporting the top standard by 2,08 units
+        of concentration, about 4%, and over-reporting the middle by 1,67.
+        Every automatic check passed and the answer was still wrong.
 
-        No threshold in this module catches it, and the residual does not
-        either -- the worst point sits about 4% of the span off the line,
-        inside RESIDUAL_LIMIT. That is why `worst_residual` is on the screen
-        and in the exported workbook as a number rather than as a pass mark:
-        a person looking at the standards can see a bend that no single
-        statistic here will report. The honest fix is experimental, not
-        arithmetic -- keep the top standard below saturation, which is what
-        the above_range warning pushes samples towards.
+        The old test pinned that as a known hazard and said the honest fix
+        was experimental rather than arithmetic. It turned out to be
+        arithmetic after all: fit the bend. Prompted by a comment on the
+        repository pointing at MTPHandler, which delegates calibration to a
+        library offering more than one model.
         """
         fit = curve.fit_standards(
             series([(0, 0.000), (10, 0.200), (20, 0.380),
                     (30, 0.540), (40, 0.680), (50, 0.800)]))
-        assert fit.r_squared > curve.R_SQUARED_MIN, "r2 clears the gate"
-        assert fit.notes == (), "and nothing is flagged"
+        assert fit.model == "quadratic"
+        assert "curved" in [n.code for n in fit.notes]
         assert fit.usable
 
-        # The bend is real: the fit under-reads at both ends and over-reads in
-        # the middle, which is the signature of a curve that is not a line.
-        assert fit.residual(fit.standards[0]) < 0
-        assert fit.residual(fit.standards[-1]) < 0
-        assert fit.worst_residual() > 0.03
-        span = fit.top - fit.bottom
-        assert fit.worst_residual() / span < curve.RESIDUAL_LIMIT, (
-            "inside the outlier limit, which is the point: it is not caught")
+        # No standard is singled out: there is nothing wrong with any of
+        # them. The series bends, and that is now described rather than
+        # blamed on a well.
+        assert "outlier" not in [n.code for n in fit.notes]
+
+        # The top is recovered. This is the whole point: a line put the top
+        # standard at 47,92 instead of 50.
+        for standard in fit.standards:
+            back = fit.concentration_for(standard.absorbance)
+            assert abs(back - standard.concentration) < 0.01, (
+                f"{standard.well} read back as {back}")
+
+    def test_a_straight_series_is_left_straight(self):
+        """The curve has to be earned, or every line would bend a little.
+
+        Plain r-squared can only rise when a coefficient is added, so the
+        comparison is on adjusted r-squared, which charges for it.
+        """
+        fit = curve.fit_standards(
+            series([(0, 0.004), (10, 0.112), (20, 0.198),
+                    (30, 0.311), (40, 0.396), (50, 0.509)]))
+        assert fit.model == "linear"
+        assert fit.curvature == 0.0
+        assert "curved" not in [n.code for n in fit.notes]
+
+    def test_one_bad_standard_is_not_swallowed_by_a_bend(self):
+        """The hazard of offering a second model, and the guard against it.
+
+        A quadratic has enough freedom to bend through a single mis-pipetted
+        standard and report nothing wrong, turning a caught error into a
+        silent one. These are the same five standards as
+        test_one_badly_placed_standard_is_named, which that test requires to
+        produce an outlier note: with no guard the curve absorbs A4 and the
+        note disappears.
+
+        The guard sets the worst standard aside and asks whether the rest
+        still prefer a curve. A genuine bend survives it, because every point
+        is in on the bend; one bad standard does not, because what is left is
+        a line again.
+        """
+        fit = curve.fit_standards(
+            series([(0, 0.000), (5, 0.100), (10, 0.200),
+                    (20, 0.250), (40, 0.800)]))
+        assert fit.model == "linear", "the bad standard was fitted, not flagged"
+        assert "outlier" in [n.code for n in fit.notes]
+
+    def test_a_curve_that_turns_over_is_refused(self):
+        """Two concentrations giving one absorbance cannot be inverted."""
+        fit = curve.fit_standards(
+            series([(0, 0.0), (10, 0.40), (20, 0.60),
+                    (30, 0.62), (40, 0.45)]))
+        # Whatever is fitted, it must not be a curve that doubles back.
+        assert fit.model == "linear"
+        if fit.usable:
+            assert fit.rises_throughout
+
+    def test_four_standards_are_too_few_to_claim_a_bend(self):
+        """Dropping the worst of four leaves three, which fit any parabola."""
+        fit = curve.fit_standards(
+            series([(0, 0.000), (10, 0.200), (20, 0.380), (30, 0.540)]))
+        assert fit.model == "linear"
 
 
 class TestTheReference:

@@ -157,6 +157,11 @@ _EN_FIT_MESSAGES = {
         "Every standard has the same concentration. At least two different "
         "concentrations are needed to define a line."
     ),
+    "curved": (
+        "The standards bend, so a curve was fitted instead of a straight "
+        "line. This is normal as the reagent is used up at the top. Samples "
+        "are still read off the curve; above the top standard they are not."
+    ),
 }
 
 _ES_MESSAGES = {
@@ -218,6 +223,12 @@ _ES_FIT_MESSAGES = {
     "duplicate": (
         "Todos los patrones tienen la misma concentracion. Hacen falta al "
         "menos dos concentraciones distintas para definir una linea."
+    ),
+    "curved": (
+        "Los patrones se curvan, asi que se ajusto una curva en lugar de una "
+        "recta. Es normal cuando el reactivo se agota en la parte alta. Las "
+        "muestras se leen igual sobre la curva; por encima del patron mas "
+        "alto, no."
     ),
 }
 
@@ -281,10 +292,45 @@ class Fit:
     standards: tuple
     unit: str = DEFAULT_UNIT
     notes: tuple = ()
+    # The quadratic term, zero for a straight line. Many colorimetric assays
+    # bend as the reagent is used up -- BCA and ELISA notoriously -- and a
+    # straight line through a bending series is wrong in the middle as well as
+    # at the top. Kept as one extra coefficient rather than a separate class
+    # so every existing caller that reads `slope` and `intercept` still works:
+    # with curvature at zero the arithmetic below is exactly what it was.
+    curvature: float = 0.0
 
     @property
     def n(self) -> int:
         return len(self.standards)
+
+    @property
+    def model(self) -> str:
+        return "quadratic" if self.curvature else "linear"
+
+    def absorbance_at(self, concentration: float) -> float:
+        """What the curve predicts at a concentration."""
+        return (self.curvature * concentration ** 2
+                + self.slope * concentration + self.intercept)
+
+    @property
+    def rises_throughout(self) -> bool:
+        """Whether the curve climbs across the whole span of the standards.
+
+        A curve that turns over inside its own range cannot be inverted: two
+        concentrations give the same absorbance and there is no saying which
+        one a sample had. A straight line with a positive slope always
+        qualifies; a quadratic only does while its vertex stays outside.
+        """
+        if self.slope <= 0:
+            return False
+        if not self.curvature:
+            return True
+        top = max(s.concentration for s in self.standards)
+        # The derivative, 2*curvature*c + slope, is monotonic in c, so
+        # checking both ends of the range settles it.
+        return (self.slope > 0
+                and 2 * self.curvature * top + self.slope > 0)
 
     @property
     def top(self) -> float:
@@ -308,13 +354,12 @@ class Fit:
         the wrong way is a different matter: it cannot be inverted into
         anything sensible, so nothing should be read off it.
         """
-        return self.slope > 0 and not any(
+        return self.rises_throughout and not any(
             n.code in ("slope", "duplicate") for n in self.notes)
 
     def residual(self, standard: Standard) -> float:
-        """How far one standard sits from the line, in absorbance."""
-        return standard.absorbance - (
-            self.slope * standard.concentration + self.intercept)
+        """How far one standard sits from the curve, in absorbance."""
+        return standard.absorbance - self.absorbance_at(standard.concentration)
 
     def worst_residual(self) -> float:
         """The largest distance any standard sits from the line, in absorbance.
@@ -326,12 +371,33 @@ class Fit:
         return max(abs(self.residual(s)) for s in self.standards)
 
     def concentration_for(self, absorbance: float) -> float:
-        """Invert the line. Caller checks `usable` first."""
-        if self.slope <= 0:
+        """Invert the curve. Caller checks `usable` first."""
+        if not self.rises_throughout:
             raise CurveError(
                 "the curve does not rise with concentration, so it cannot be "
                 "inverted; check the standards and the wavelength")
-        return (absorbance - self.intercept) / self.slope
+        if not self.curvature:
+            return (absorbance - self.intercept) / self.slope
+
+        # curvature*c^2 + slope*c + (intercept - absorbance) = 0.
+        c = self.intercept - absorbance
+        discriminant = self.slope ** 2 - 4 * self.curvature * c
+        if discriminant < 0:
+            # Off the end of a curve that turns over beyond the standards:
+            # no concentration gives this absorbance. Answer with the vertex,
+            # the furthest the curve goes, and let the range notes say the
+            # rest -- raising here would lose a reading that is still real.
+            return -self.slope / (2 * self.curvature)
+        root = discriminant ** 0.5
+        # Both roots, then the one on the rising branch: the standards run
+        # from zero upwards, so that is the root nearer zero for a curve that
+        # bends down and the larger one for a curve that bends up.
+        first = (-self.slope + root) / (2 * self.curvature)
+        second = (-self.slope - root) / (2 * self.curvature)
+        vertex = -self.slope / (2 * self.curvature)
+        inside = [r for r in (first, second)
+                  if (r <= vertex if self.curvature < 0 else r >= vertex)]
+        return min(inside, key=abs) if inside else min(first, second, key=abs)
 
 
 @dataclass
@@ -389,6 +455,103 @@ def corrected(readings: dict, wavelength: int,
     return value
 
 
+# A quadratic needs three coefficients, so three standards would fit one
+# exactly and say nothing about whether the bend is real. Four leaves a single
+# degree of freedom -- but the check that a bend is not just one bad standard
+# works by setting the worst standard aside and asking the rest, and four
+# minus one is three again. So five.
+MIN_STANDARDS_FOR_CURVATURE = 5
+
+
+def _r_squared(xs, ys, predict) -> float:
+    """How much of the spread in y the model accounts for."""
+    y_bar = mean(ys)
+    syy = sum((y - y_bar) ** 2 for y in ys)
+    if syy == 0:
+        # Every standard gave the same absorbance. r-squared is 0/0, and the
+        # honest answer is that the curve says nothing, not that it is perfect.
+        return 0.0
+    residuals = sum((y - predict(x)) ** 2 for x, y in zip(xs, ys))
+    return 1.0 - residuals / syy
+
+
+def _adjusted(r_squared: float, n: int, coefficients: int) -> float:
+    """r-squared with a price for each coefficient spent.
+
+    Plain r-squared can only go up when a term is added, so it always prefers
+    the curve and would bend every straight line it was given. This is what
+    makes the comparison in `fit_standards` a fair one.
+    """
+    degrees = n - coefficients
+    if degrees <= 0:
+        return float("-inf")
+    return 1.0 - (1.0 - r_squared) * (n - 1) / degrees
+
+
+def _curvature_survives_dropping_the_worst(xs, ys, slope, intercept) -> bool:
+    """Whether the bend is still there once the worst standard is set aside.
+
+    A quadratic has enough freedom to swallow a single mis-pipetted standard,
+    bending the curve through it and reporting no outlier at all -- which
+    would turn a caught error into a silent one. That is the real hazard of
+    offering a second model, and this is the guard against it.
+
+    The question it asks is simple: drop the standard furthest from the
+    straight line, and do the remaining points still prefer a curve? A genuine
+    saturating series does, because every point is in on the bend. One bad
+    standard does not, because what is left is a line again.
+    """
+    worst = max(range(len(xs)),
+                key=lambda i: abs(ys[i] - (slope * xs[i] + intercept)))
+    rest_x = [x for i, x in enumerate(xs) if i != worst]
+    rest_y = [y for i, y in enumerate(ys) if i != worst]
+
+    x_bar, y_bar = mean(rest_x), mean(rest_y)
+    sxx = sum((x - x_bar) ** 2 for x in rest_x)
+    if sxx == 0:
+        return False
+    sxy = sum((x - x_bar) * (y - y_bar) for x, y in zip(rest_x, rest_y))
+    rest_slope = sxy / sxx
+    rest_intercept = y_bar - rest_slope * x_bar
+    linear_r2 = _r_squared(rest_x, rest_y,
+                           lambda x: rest_slope * x + rest_intercept)
+
+    coefficients = _quadratic_coefficients(rest_x, rest_y)
+    if coefficients is None:
+        return False
+    a2, a1, a0 = coefficients
+    bent_r2 = _r_squared(rest_x, rest_y, lambda x: a2 * x * x + a1 * x + a0)
+    n = len(rest_x)
+    return _adjusted(bent_r2, n, 3) > _adjusted(linear_r2, n, 2)
+
+
+def _quadratic_coefficients(xs, ys):
+    """Least squares for a*x^2 + b*x + c, or None if the points cannot say.
+
+    Solves the three normal equations directly, with partial pivoting. No
+    numpy: this program carries no dependency it can avoid, and a 3x3 system
+    does not need one.
+    """
+    powers = [sum(x ** k for x in xs) for k in range(5)]
+    matrix = [
+        [powers[4], powers[3], powers[2], sum(x * x * y for x, y in zip(xs, ys))],
+        [powers[3], powers[2], powers[1], sum(x * y for x, y in zip(xs, ys))],
+        [powers[2], powers[1], powers[0], sum(ys)],
+    ]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(matrix[r][col]))
+        if abs(matrix[pivot][col]) < 1e-18:
+            return None             # the standards do not pin a parabola down
+        matrix[col], matrix[pivot] = matrix[pivot], matrix[col]
+        for row in range(3):
+            if row == col:
+                continue
+            factor = matrix[row][col] / matrix[col][col]
+            for k in range(col, 4):
+                matrix[row][k] -= factor * matrix[col][k]
+    return tuple(matrix[i][3] / matrix[i][i] for i in range(3))
+
+
 def fit_standards(standards, unit: str = DEFAULT_UNIT) -> Fit:
     """Least-squares line through the standards, with its own misgivings.
 
@@ -421,22 +584,35 @@ def fit_standards(standards, unit: str = DEFAULT_UNIT) -> Fit:
     sxy = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys))
     slope = sxy / sxx
     intercept = y_bar - slope * x_bar
+    curvature = 0.0
+    r_squared = _r_squared(xs, ys, lambda x: slope * x + intercept)
 
-    syy = sum((y - y_bar) ** 2 for y in ys)
-    if syy == 0:
-        # Every standard gave the same absorbance: a flat line. r-squared is
-        # undefined (0/0), and the honest answer is that the curve says
-        # nothing, not that it fits perfectly.
-        r_squared = 0.0
-    else:
-        residuals = sum((y - (slope * x + intercept)) ** 2
-                        for x, y in zip(xs, ys))
-        r_squared = 1.0 - residuals / syy
+    # Should this be a curve instead? Only on evidence. The quadratic has to
+    # earn its extra coefficient on adjusted r-squared, which charges it for
+    # the privilege, and it has to climb all the way across the standards --
+    # one that turns over inside its own range cannot be read backwards at
+    # all. Otherwise the straight line stands, which is what the great
+    # majority of assays want.
+    if len(standards) >= MIN_STANDARDS_FOR_CURVATURE:
+        coefficients = _quadratic_coefficients(xs, ys)
+        if coefficients is not None:
+            a2, a1, a0 = coefficients
+            bent = Fit(slope=a1, intercept=a0, r_squared=0.0,
+                       standards=standards, unit=unit, curvature=a2)
+            bent_r2 = _r_squared(xs, ys, bent.absorbance_at)
+            if (bent.rises_throughout
+                    and _adjusted(bent_r2, len(standards), 3)
+                    > _adjusted(r_squared, len(standards), 2)
+                    and _curvature_survives_dropping_the_worst(
+                        xs, ys, slope, intercept)):
+                slope, intercept, curvature = a1, a0, a2
+                r_squared = bent_r2
+                notes.append(note("curved"))
 
     fit = Fit(slope=slope, intercept=intercept, r_squared=r_squared,
-              standards=standards, unit=unit)
+              standards=standards, unit=unit, curvature=curvature)
 
-    if slope <= 0:
+    if not fit.rises_throughout:
         notes.append(note("slope"))
     else:
         if r_squared < R_SQUARED_MIN:
@@ -458,7 +634,8 @@ def fit_standards(standards, unit: str = DEFAULT_UNIT) -> Fit:
                                   unit=unit))
 
     return Fit(slope=slope, intercept=intercept, r_squared=r_squared,
-               standards=standards, unit=unit, notes=tuple(notes))
+               standards=standards, unit=unit, curvature=curvature,
+               notes=tuple(notes))
 
 
 def read_against(

@@ -249,6 +249,9 @@ _EN_TEXT = {
     "curve_plain": "Curve",
     "fit": "Fit",
     "fit_formula": "absorbance = slope x concentration + intercept",
+    "fit_formula_quadratic": ("absorbance = curvature x concentration^2 + "
+                              "slope x concentration + intercept"),
+    "curvature": "Curvature",
     "slope": "Slope",
     "intercept": "Intercept",
     "r2": "r2",
@@ -299,6 +302,9 @@ _ES_TEXT = {
     "curve_plain": "Curva",
     "fit": "Ajuste",
     "fit_formula": "absorbancia = pendiente x concentracion + intercepto",
+    "fit_formula_quadratic": ("absorbancia = curvatura x concentracion^2 + "
+                              "pendiente x concentracion + intercepto"),
+    "curvature": "Curvatura",
     "slope": "Pendiente",
     "intercept": "Intercepto",
     "r2": "r2",
@@ -570,7 +576,13 @@ def _one_fit_sheet(fit) -> list[list]:
         ])
 
     rows.append([])
-    rows.append([TEXT["fit"], TEXT["fit_formula"]])
+    # The formula has to match the model actually fitted. Printing the
+    # straight-line one above a curved fit would misstate how every
+    # concentration in the sheet was obtained.
+    rows.append([TEXT["fit"], TEXT["fit_formula_quadratic"] if fit.curvature
+                 else TEXT["fit_formula"]])
+    if fit.curvature:
+        rows.append([TEXT["curvature"], round(fit.curvature, 10)])
     rows.append([TEXT["slope"], round(fit.slope, 6)])
     rows.append([TEXT["intercept"], round(fit.intercept, 6)])
     rows.append([TEXT["r2"], round(fit.r_squared, 6)])
