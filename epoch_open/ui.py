@@ -13,6 +13,7 @@ taller than a laptop screen could show, putting the status bar under the
 taskbar. Fixing that twice is not a plan.
 """
 
+import math
 import sys
 import tkinter as tk
 from tkinter import ttk
@@ -664,3 +665,157 @@ class LanguageDialog(tk.Toplevel):
                 self.result = code
                 break
         self.destroy()
+
+
+class CurvePlot(tk.Canvas):
+    """The standard curve, drawn.
+
+    Until December 2026 a standard curve existed in this program only as
+    slope, intercept and r-squared. Those three numbers cannot show the one
+    thing a person checks by eye -- whether the points lie on what was fitted
+    through them -- and a bend that no single statistic reports is visible
+    immediately in a picture. That was the second half of what a comment on
+    the repository was pointing at when it suggested a library with plotting.
+
+    Drawn on a plain tkinter canvas. No matplotlib: this program carries no
+    dependency it can avoid, and a scatter with a line through it does not
+    need one.
+
+    The caller supplies the labels, so this stays free of language.
+    """
+
+    PAD_LEFT = 62
+    # Room for the well name written beside the rightmost standard, which is
+    # usually the top one and sits hard against the edge.
+    PAD_RIGHT = 38
+    PAD_TOP = 14
+    PAD_BOTTOM = 44
+
+    def __init__(self, parent, fit, samples=(), x_label="", y_label="",
+                 width=520, height=340, font=("Segoe UI", 8),
+                 decimal=".", **kw):
+        super().__init__(parent, width=width, height=height,
+                         bg=PANEL, highlightthickness=0, **kw)
+        self._fit = fit
+        self._samples = tuple(samples)
+        self._x_label = x_label
+        self._y_label = y_label
+        self._font = font
+        # The axis numbers are numbers like any other on these screens, and
+        # a plot writing 0.2 beside a panel writing 0,2 looks like a different
+        # program. The separator is the caller's, as everywhere else here.
+        self._decimal = decimal
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    # -- turning numbers into pixels -------------------------------------
+
+    def _bounds(self):
+        """The data range to show, padded, and never of zero width."""
+        xs = [s.concentration for s in self._fit.standards]
+        ys = [s.absorbance for s in self._fit.standards]
+        ys += [r.absorbance for r in self._samples]
+        x_hi = max(xs + [0.0])
+        y_lo, y_hi = min(ys + [0.0]), max(ys + [0.0])
+        if y_hi - y_lo < 1e-9:
+            y_hi = y_lo + 1.0
+        if x_hi <= 0:
+            x_hi = 1.0
+        span = y_hi - y_lo
+        return 0.0, x_hi * 1.04, y_lo - span * 0.06, y_hi + span * 0.06
+
+    def _place(self, x, y, box):
+        x0, x1, y0, y1 = box
+        left, right = self.PAD_LEFT, max(self.PAD_LEFT + 1,
+                                         self.winfo_width() - self.PAD_RIGHT)
+        top, bottom = self.PAD_TOP, max(self.PAD_TOP + 1,
+                                        self.winfo_height() - self.PAD_BOTTOM)
+        px = left + (x - x0) / (x1 - x0) * (right - left)
+        py = bottom - (y - y0) / (y1 - y0) * (bottom - top)
+        return px, py
+
+    def _number(self, value) -> str:
+        return f"{value:g}".replace(".", self._decimal)
+
+    @staticmethod
+    def _ticks(low, high, count=5):
+        """Round numbers across a range, for an axis a person can read."""
+        span = high - low
+        if span <= 0:
+            return [low]
+        rough = span / count
+        magnitude = 10 ** math.floor(math.log10(rough))
+        for step in (1, 2, 2.5, 5, 10):
+            if magnitude * step >= rough:
+                nice = magnitude * step
+                break
+        else:
+            nice = magnitude * 10
+        first = math.ceil(low / nice) * nice
+        out, value = [], first
+        while value <= high + nice * 1e-9:
+            out.append(round(value, 10))
+            value += nice
+        return out
+
+    # -- drawing ----------------------------------------------------------
+
+    def _draw(self) -> None:
+        self.delete("all")
+        if not self._fit or not self._fit.standards:
+            return
+        width, height = self.winfo_width(), self.winfo_height()
+        if width <= 1 or height <= 1:          # not laid out yet
+            return
+        box = self._bounds()
+        x0, x1, y0, y1 = box
+
+        left, bottom = self._place(x0, y0, box)
+        right, top = self._place(x1, y1, box)
+
+        for value in self._ticks(y0, y1):
+            _px, py = self._place(x0, value, box)
+            self.create_line(left, py, right, py, fill=LINE)
+            self.create_text(left - 8, py, text=self._number(value),
+                             anchor="e", fill=MUTED, font=self._font)
+        for value in self._ticks(x0, x1):
+            px, _py = self._place(value, y0, box)
+            self.create_line(px, bottom, px, top, fill=LINE)
+            self.create_text(px, bottom + 8, text=self._number(value),
+                             anchor="n", fill=MUTED, font=self._font)
+
+        self.create_line(left, bottom, right, bottom, fill=INK)
+        self.create_line(left, bottom, left, top, fill=INK)
+        if self._x_label:
+            self.create_text((left + right) / 2, height - 10,
+                             text=self._x_label, fill=MUTED, font=self._font)
+        if self._y_label:
+            self.create_text(12, (top + bottom) / 2, text=self._y_label,
+                             fill=MUTED, font=self._font, angle=90)
+
+        # The fitted model, sampled finely enough that a quadratic looks like
+        # a curve rather than a chain of segments.
+        points = []
+        for step in range(81):
+            x = x0 + (x1 - x0) * step / 80
+            points.extend(self._place(x, self._fit.absorbance_at(x), box))
+        self.create_line(*points, fill=TITLE_BAR, width=2, smooth=True)
+
+        # Samples first, so a standard is never hidden behind one.
+        for result in self._samples:
+            if result.concentration is None:
+                continue
+            px, py = self._place(result.concentration, result.absorbance, box)
+            self.create_oval(px - 3, py - 3, px + 3, py + 3,
+                             outline=MUTED, fill=PANEL)
+
+        # The standards, with any well the fit complained about in red.
+        blamed = {n.well for n in self._fit.notes if n.well}
+        for standard in self._fit.standards:
+            px, py = self._place(standard.concentration, standard.absorbance,
+                                 box)
+            colour = BAD if standard.well in blamed else GOOD
+            self.create_oval(px - 4, py - 4, px + 4, py + 4,
+                             fill=colour, outline=colour)
+            self.create_text(px + 7, py - 7, text=standard.well, anchor="w",
+                             fill=colour, font=self._font)

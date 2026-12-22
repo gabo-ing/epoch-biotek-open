@@ -38,6 +38,7 @@ from .curve import CurveError, MOST_WAVELENGTHS
 from .reader import EpochReader, MockCurveReader, ReaderError
 from .ui import (ACTION, ACTION_HOVER, ACTION_IDLE, ACTION_IDLE_HOVER,
                  ACTION_IDLE_INK, ACTION_INK, ACTION_OFF, ACTION_OFF_INK,
+                 CurvePlot,
                  BAD, BAD_WELL, BAD_WELL_INK, BAD_WELL_LINE, CANVAS, EMPTY,
                  GOOD, GOOD_BADGE, GOOD_BADGE_INK, INK, LINE, MUTED, PANEL,
                  STATUS_BAR, TITLE_BAR, TITLE_INK, TITLE_MUTED, WARN_BADGE,
@@ -134,6 +135,10 @@ _EN_TEXT = {
     "curve_usable": "USABLE",
     "curve_unusable": "NOT USABLE",
     "curve_unread": "NOT READ",
+    "curve_show_plot": "See the curve...",
+    "curve_plot_title": "Standard curve",
+    "curve_plot_x": "Concentration ({unit})",
+    "curve_plot_y": "Absorbance",
     "curve_others": ("The curve shown is the one at {primary} nm. There are "
                      "also curves at {others} nm, and each sample is computed "
                      "against its own."),
@@ -278,6 +283,10 @@ _ES_TEXT = {
     "curve_usable": "UTILIZABLE",
     "curve_unusable": "NO UTILIZABLE",
     "curve_unread": "SIN LEER",
+    "curve_show_plot": "Ver la curva...",
+    "curve_plot_title": "Curva patron",
+    "curve_plot_x": "Concentracion ({unit})",
+    "curve_plot_y": "Absorbancia",
     "curve_others": ("Se muestra la curva de {primary} nm. Tambien hay curva "
                      "a {others} nm, y cada muestra se calcula con la suya."),
 
@@ -675,6 +684,37 @@ class App(ScreenFit, tk.Tk):
             wraplength=self.px(560), font=(self.ui_font, self.base_pt - 1))
         self.curve_notes.pack(fill="x", pady=(6, 0))
 
+        # The plot opens in its own window rather than sitting in this card.
+        # The card's height is the window's, and this program runs on three
+        # machines of different sizes that cannot all be checked before a
+        # release; a separate window cannot push the main layout off any of
+        # them. The button is disabled until there is a curve to draw.
+        self.plot_button = RoundedButton(
+            frame, text=TEXT["curve_show_plot"],
+            bg=ACTION_IDLE, fg=ACTION_IDLE_INK, hover=ACTION_IDLE_HOVER,
+            parent_bg=PANEL, font=(self.ui_font, self.base_pt - 1),
+            command=self._show_plot)
+        self.plot_button.pack(anchor="w", pady=(6, 0))
+        self.plot_button.configure(state="disabled")
+
+    def _show_plot(self) -> None:
+        """The standard curve, in a window of its own."""
+        if self.fit is None:
+            return
+        window = tk.Toplevel(self)
+        window.title(TEXT["curve_plot_title"])
+        window.configure(bg=PANEL)
+        window.transient(self)
+        plot = CurvePlot(
+            window, self.fit, samples=self.results,
+            x_label=TEXT["curve_plot_x"].format(unit=self.fit.unit),
+            y_label=TEXT["curve_plot_y"],
+            width=self.px(520), height=self.px(340),
+            font=(self.ui_font, max(7, self.base_pt - 2)),
+            decimal=TEXT["decimal"])
+        plot.pack(fill="both", expand=True, padx=10, pady=10)
+        window.bind("<Escape>", lambda _e: window.destroy())
+
     def _build_results(self, parent) -> None:
         frame = ttk.LabelFrame(parent, text=TEXT["results"], padding=8,
                                style="Card.TLabelframe")
@@ -977,7 +1017,9 @@ class App(ScreenFit, tk.Tk):
                 value.configure(text="-", style="Card.TLabel")
             fields["state"].configure(text=TEXT["curve_unread"])
             self.curve_notes.configure(text="")
+            self.plot_button.configure(state="disabled")
             return
+        self.plot_button.configure(state="normal")
 
         fit = self.fit
         fields["n"].configure(text=str(fit.n))

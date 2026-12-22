@@ -583,11 +583,28 @@ full formula, so nothing is wrong, but the single number is less meaningful
 than it looks. Left as is: a second field would widen the card, and the
 Spanish layout has no room to spare.
 
-### Still not done
+### The plot
 
-There is no plot anywhere in the package -- the only `Canvas` is
-`RoundedButton`, and the workbook has no chart. The curve exists as slope,
-intercept and r-squared. For judging a standard series a picture beats a
-number, and this is the other half of what the MTPHandler comment was pointing
-at. It needs no library: a small tkinter scatter of the standards against the
-fitted curve would do it.
+Done the same day. `CurvePlot` in `ui.py` draws the standards as dots, the
+fitted model as a line through them, and the samples as hollow marks where
+they were read off it. Any well the fit complained about is drawn in red,
+which is the picture's whole point: a standard sitting off the line is
+obvious at a glance and invisible in an r-squared of 0,99.
+
+Plain tkinter, no matplotlib -- a scatter with a line through it does not
+need a dependency. Axis numbers use the lab's decimal comma like every other
+number on these screens.
+
+It opens in a window of its own, from a button in the curve card, rather than
+sitting inside the card. The card's height is the main window's, this program
+runs on three machines of different sizes, and a separate window cannot push
+the main layout off any of them. Measured before and after: the window asks
+for 1180 x 861 either way, so the button cost nothing.
+
+### Known, and older than today
+
+The multispectral window requests 1230 px of width and is given 1180, so
+something inside it is being squeezed -- almost certainly the results table,
+which asks for the sum of its column widths. It predates this work (measured
+at the previous commit, identical) and the window still fits the screen with
+room to spare, so it is recorded here rather than chased.
